@@ -250,8 +250,8 @@ def resolve_period_arg(arg):
         fy = int(m.group(2))
     else:
         # Assume current FY
-        today = datetime.now()
-        fy = max(FISCAL_YEAR_STARTS.keys())
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        fy = max(y for y, s in FISCAL_YEAR_STARTS.items() if s <= today_str)
     return fy, period
 
 

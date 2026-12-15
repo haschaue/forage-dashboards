@@ -21,7 +21,7 @@ OUTDIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, OUTDIR)
 from r365_config import SSS_CONFIG, FISCAL_YEAR_STARTS
 
-R365_CRED = b'foragekitchen\x5chenry@foragekombucha.com:KingJames1!'
+from r365_config import R365_CRED
 R365_AUTH = base64.b64encode(R365_CRED).decode()
 R365_HEADERS = {"Authorization": "Basic " + R365_AUTH, "Accept": "application/json"}
 R365_BASE = "https://odata.restaurant365.net/api/v2/views"

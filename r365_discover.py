@@ -5,7 +5,7 @@ import json
 import ssl
 
 # Auth setup
-cred = b'foragekitchen\henry@foragekombucha.com:KingJames1!'
+from r365_config import R365_CRED as cred
 auth = base64.b64encode(cred).decode()
 HEADERS = {"Authorization": "Basic " + auth, "Accept": "application/json"}
 BASE = "https://odata.restaurant365.net/api/v2/views"

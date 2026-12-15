@@ -5,7 +5,7 @@ Let's look at the raw detail data.
 import base64, urllib.request, json, time
 from collections import defaultdict
 
-cred = b'foragekitchen\x5chenry@foragekombucha.com:KingJames1!'
+from r365_config import R365_CRED as cred
 auth = base64.b64encode(cred).decode()
 HEADERS = {"Authorization": "Basic " + auth, "Accept": "application/json"}
 BASE = "https://odata.restaurant365.net/api/v2/views"

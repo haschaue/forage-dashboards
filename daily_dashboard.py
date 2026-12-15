@@ -152,31 +152,43 @@ WMO_EMOJI = {
 }
 
 
+def _fetch_openmeteo(api_base, lat, lon, date_str):
+    """Single Open-Meteo call; returns the parsed market dict or None."""
+    url = (f"{api_base}?"
+           f"latitude={lat}&longitude={lon}"
+           f"&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,weathercode"
+           f"&temperature_unit=fahrenheit&precipitation_unit=inch"
+           f"&timezone=America/Chicago&start_date={date_str}&end_date={date_str}")
+    req = urllib.request.Request(url)
+    with urllib.request.urlopen(req, context=SSL_CTX, timeout=10) as resp:
+        data = json.loads(resp.read())
+    d = data.get("daily", {})
+    if not d or not d.get("time"):
+        return None
+    hi = d.get("temperature_2m_max", [None])[0]
+    lo = d.get("temperature_2m_min", [None])[0]
+    if hi is None or lo is None:
+        return None
+    code = d["weathercode"][0] if d.get("weathercode") else 0
+    return {
+        "high": round(hi),
+        "low": round(lo),
+        "precip": round(d["precipitation_sum"][0], 2) if d.get("precipitation_sum") else 0,
+        "code": code,
+        "desc": WMO_CODES.get(code, "Unknown"),
+        "emoji": WMO_EMOJI.get(code, ""),
+    }
+
+
 def _pull_weather(date, api_base):
     """Pull weather for all markets from Open-Meteo (forecast or archive)."""
     weather = {}
     date_str = date.strftime("%Y-%m-%d")
     for market, info in WEATHER_MARKETS.items():
         try:
-            url = (f"{api_base}?"
-                   f"latitude={info['lat']}&longitude={info['lon']}"
-                   f"&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,weathercode"
-                   f"&temperature_unit=fahrenheit&precipitation_unit=inch"
-                   f"&timezone=America/Chicago&start_date={date_str}&end_date={date_str}")
-            req = urllib.request.Request(url)
-            with urllib.request.urlopen(req, context=SSL_CTX, timeout=10) as resp:
-                data = json.loads(resp.read())
-            d = data.get("daily", {})
-            if d and d.get("time"):
-                code = d["weathercode"][0] if d.get("weathercode") else 0
-                weather[market] = {
-                    "high": round(d["temperature_2m_max"][0]) if d.get("temperature_2m_max") else None,
-                    "low": round(d["temperature_2m_min"][0]) if d.get("temperature_2m_min") else None,
-                    "precip": round(d["precipitation_sum"][0], 2) if d.get("precipitation_sum") else 0,
-                    "code": code,
-                    "desc": WMO_CODES.get(code, "Unknown"),
-                    "emoji": WMO_EMOJI.get(code, ""),
-                }
+            result = _fetch_openmeteo(api_base, info["lat"], info["lon"], date_str)
+            if result:
+                weather[market] = result
         except Exception as e:
             print(f"    Weather error ({market}): {e}")
     return weather
@@ -186,8 +198,70 @@ def pull_weather_forecast(date):
     return _pull_weather(date, "https://api.open-meteo.com/v1/forecast")
 
 
+# PY weather for a past date never changes, so cache on disk and only hit
+# the network on a miss. If the primary archive endpoint 503s, try the
+# historical-forecast endpoint as a fallback.
+WEATHER_CACHE_PATH = os.path.join(CACHE_DIR, "weather_py.json")
+
+def _load_weather_cache():
+    if os.path.exists(WEATHER_CACHE_PATH):
+        try:
+            with open(WEATHER_CACHE_PATH, "r") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+def _save_weather_cache(cache):
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    with open(WEATHER_CACHE_PATH, "w") as f:
+        json.dump(cache, f, indent=2)
+
+
 def pull_weather_historical(date):
-    return _pull_weather(date, "https://archive-api.open-meteo.com/v1/archive")
+    """Historical daily weather with disk cache + fallback endpoint.
+
+    Order of attempts per market:
+      1. Local cache (weather_py.json) — PY weather is static.
+      2. Open-Meteo archive API (ERA5).
+      3. Open-Meteo historical-forecast API (separate endpoint, same data).
+    """
+    cache = _load_weather_cache()
+    date_str = date.strftime("%Y-%m-%d")
+    weather = {}
+    endpoints = [
+        "https://archive-api.open-meteo.com/v1/archive",
+        "https://historical-forecast-api.open-meteo.com/v1/forecast",
+    ]
+    dirty = False
+    for market, info in WEATHER_MARKETS.items():
+        key = f"{market}_{date_str}"
+        if key in cache:
+            weather[market] = cache[key]
+            continue
+        fetched = None
+        last_err = None
+        for api_base in endpoints:
+            try:
+                fetched = _fetch_openmeteo(api_base, info["lat"], info["lon"], date_str)
+                if fetched:
+                    break
+            except Exception as e:
+                last_err = e
+                continue
+        if fetched:
+            weather[market] = fetched
+            cache[key] = fetched
+            dirty = True
+        else:
+            msg = last_err if last_err else "no data"
+            print(f"    Weather error ({market}): {msg}")
+    if dirty:
+        try:
+            _save_weather_cache(cache)
+        except Exception as e:
+            print(f"    Weather cache save failed: {e}")
+    return weather
 
 
 # ============================================================
@@ -308,7 +382,7 @@ def pull_toast_orders_day(token, guid, date):
     Returns dict: {net_sales, tax, tips, checks, guests}
     """
     biz_date = date.strftime("%Y%m%d")
-    day_totals = {"net_sales": 0, "tax": 0, "tips": 0, "checks": 0, "guests": 0}
+    day_totals = {"net_sales": 0, "tax": 0, "tips": 0, "checks": 0, "guests": 0, "deferred": 0}
 
     page = 1
     while True:
@@ -322,8 +396,14 @@ def pull_toast_orders_day(token, guid, date):
             for check in order.get("checks", []):
                 if check.get("voided"):
                     continue
+                # Gift card sales are deferred revenue: Toast's Net Sales excludes them.
+                selections = [s for s in check.get("selections", []) if not s.get("voided")]
+                deferred = sum((s.get("price") or 0) for s in selections if s.get("deferred"))
+                day_totals["deferred"] += deferred
+                if selections and all(s.get("deferred") for s in selections):
+                    continue  # gift-card-only check: not a sale or a guest
                 day_totals["checks"] += 1
-                day_totals["net_sales"] += (check.get("amount") or 0)
+                day_totals["net_sales"] += (check.get("amount") or 0) - deferred
                 day_totals["tax"] += (check.get("taxAmount") or 0)
                 day_totals["guests"] += 1
                 for p in check.get("payments", []):
@@ -395,8 +475,10 @@ def pull_sales_cached(token, store_num, guid, start_date, end_date, cache_key, y
         date_str = current.strftime("%Y-%m-%d")
 
         if date_str in cache and current < yesterday:
-            # Completed day already cached — use it
-            daily[date_str] = cache[date_str]
+            # Completed day already cached — use it (zero-sales days are cached
+            # too so closed days aren't re-pulled, but stay out of the totals)
+            if cache[date_str].get("checks", 0) > 0:
+                daily[date_str] = cache[date_str]
             days_from_cache += 1
         else:
             # Need to fetch from Toast (missing day, or yesterday needing refresh)
@@ -404,6 +486,8 @@ def pull_sales_cached(token, store_num, guid, start_date, end_date, cache_key, y
                 day_totals = pull_toast_orders_day(token, guid, current)
                 if day_totals["checks"] > 0:
                     daily[date_str] = day_totals
+                elif current < yesterday:
+                    cache[date_str] = day_totals
                 days_from_api += 1
                 time.sleep(0.1)
             except Exception as e:
@@ -568,22 +652,27 @@ def build_period_data(token, fy, period, period_start, period_end, today, yester
 
             # Pull the PY equivalent day for today
             if today_py_date:
-                py_cache_key = f"{prior_cache_key}_sales_{store_num}"
-                py_cache = load_cache(py_cache_key)
+                open_date_str = SSS_CONFIG.get(store_num, {}).get("open_date")
                 py_date_str = today_py_date.strftime("%Y-%m-%d")
-                if py_date_str in py_cache:
-                    today_py_sales[store_num] = py_cache[py_date_str]
-                    print(f" | PY: ${py_cache[py_date_str].get('net_sales', 0):,.0f}")
+                if open_date_str and py_date_str < open_date_str:
+                    # Store didn't exist a year ago — skip the PY pull entirely
+                    print(f" | PY: n/a (opened {open_date_str})")
                 else:
-                    try:
-                        py_day = pull_toast_orders_day(token, restaurant["guid"], today_py_date)
-                        if py_day["checks"] > 0:
-                            today_py_sales[store_num] = py_day
-                            print(f" | PY: ${py_day['net_sales']:,.0f}")
-                        else:
-                            print(f" | PY: $0")
-                    except Exception as e:
-                        print(f" | PY error: {e}")
+                    py_cache_key = f"{prior_cache_key}_sales_{store_num}"
+                    py_cache = load_cache(py_cache_key)
+                    if py_date_str in py_cache:
+                        today_py_sales[store_num] = py_cache[py_date_str]
+                        print(f" | PY: ${py_cache[py_date_str].get('net_sales', 0):,.0f}")
+                    else:
+                        try:
+                            py_day = pull_toast_orders_day(token, restaurant["guid"], today_py_date)
+                            if py_day["checks"] > 0:
+                                today_py_sales[store_num] = py_day
+                                print(f" | PY: ${py_day['net_sales']:,.0f}")
+                            else:
+                                print(f" | PY: $0")
+                        except Exception as e:
+                            print(f" | PY error: {e}")
             else:
                 print()
 
@@ -604,9 +693,16 @@ def build_period_data(token, fy, period, period_start, period_end, today, yester
     prior_sales = {}
     if py_start:
         print(f"  Prior year sales (P{period})...")
+        py_compare_end_str = py_compare_end.strftime("%Y-%m-%d")
         for store_num in store_numbers:
             restaurant = TOAST_RESTAURANTS[store_num]
             print(f"    {store_num} {restaurant['name']}...", end=" ", flush=True)
+            open_date_str = SSS_CONFIG.get(store_num, {}).get("open_date")
+            if open_date_str and py_compare_end_str < open_date_str:
+                # Store didn't exist during the PY period — nothing to pull
+                prior_sales[store_num] = {}
+                print(f"n/a (opened {open_date_str})")
+                continue
             store_py_sales, from_cache, from_api = pull_sales_cached(
                 token, store_num, restaurant["guid"],
                 py_start, py_compare_end, prior_cache_key, yesterday

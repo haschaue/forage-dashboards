@@ -37,7 +37,7 @@ from toast_config import (
 )
 
 # R365 Auth
-R365_CRED = b'foragekitchen\x5chenry@foragekombucha.com:KingJames1!'
+from r365_config import R365_CRED
 R365_AUTH = base64.b64encode(R365_CRED).decode()
 R365_HEADERS = {"Authorization": "Basic " + R365_AUTH, "Accept": "application/json"}
 R365_BASE = "https://odata.restaurant365.net/api/v2/views"
@@ -1106,7 +1106,8 @@ def main():
     # else the two most recently completed fiscal periods.
     period_args = [a for a in sys.argv[1:] if not a.startswith("--")]
     if len(period_args) == 2:
-        fy1 = fy2 = max(FISCAL_YEAR_STARTS.keys())
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        fy1 = fy2 = max(y for y, s in FISCAL_YEAR_STARTS.items() if s <= today_str)
         p1_num = int(period_args[0].upper().lstrip("P"))
         p2_num = int(period_args[1].upper().lstrip("P"))
     else:

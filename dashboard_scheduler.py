@@ -24,8 +24,26 @@ HOUR_START = 6
 HOUR_END = 22
 
 
+DASHBOARD_FILE = REPO_DIR + r"\daily_dashboard.html"
+ENCRYPT_MARKER = "STATICRYPT-ENCRYPTED"
+
+
+def is_encrypted(path):
+    """True if the file carries the encryption marker near its top."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            return ENCRYPT_MARKER in f.read(4096)
+    except OSError:
+        return False
+
+
 def publish_to_github():
     """Commit daily_dashboard.html and push to GitHub Pages."""
+    # The repo is public: never stage the dashboard unless it is encrypted.
+    if not is_encrypted(DASHBOARD_FILE):
+        print(f"  >> NOT PUBLISHED: daily_dashboard.html has no {ENCRYPT_MARKER} marker. "
+              "Check dashboard_password.txt and encrypt_dashboards.py.")
+        return False
     try:
         # Only stage the HTML file - don't touch other modified files
         subprocess.run(["git", "add", "daily_dashboard.html"], cwd=REPO_DIR, check=True)

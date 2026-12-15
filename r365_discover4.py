@@ -1,6 +1,6 @@
 import base64, urllib.request, urllib.error, urllib.parse, json, ssl
 
-cred = base64.b64decode('Zm9yYWdla2l0Y2hlblxoZW5yeUBmb3JhZ2Vrb21idWNoYS5jb206S2luZ0phbWVzMSE=')
+from r365_config import R365_CRED as cred
 auth = base64.b64encode(cred).decode()
 HEADERS = dict(Authorization='Basic ' + auth, Accept='application/json')
 BASE = 'https://odata.restaurant365.net/api/v2/views'

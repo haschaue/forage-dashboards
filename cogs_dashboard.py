@@ -44,7 +44,7 @@ from toast_config import (
 )
 
 # R365 Auth
-R365_CRED = b'foragekitchen\x5chenry@foragekombucha.com:KingJames1!'
+from r365_config import R365_CRED
 R365_AUTH = base64.b64encode(R365_CRED).decode()
 R365_HEADERS = {"Authorization": "Basic " + R365_AUTH, "Accept": "application/json"}
 R365_BASE = "https://odata.restaurant365.net/api/v2/views"
@@ -163,6 +163,10 @@ def pull_toast_sales_day(token, guid, date):
                 if check.get("voided"):
                     continue
                 net_sales += (check.get("amount") or 0)
+                # Gift card sales are deferred revenue: Toast's Net Sales excludes them.
+                for sel in check.get("selections", []):
+                    if sel.get("deferred") and not sel.get("voided"):
+                        net_sales -= (sel.get("price") or 0)
         if len(orders) < 100:
             break
         page += 1
@@ -565,6 +569,7 @@ def main():
     end_inventory = defaultdict(float)    # {store_num: total $} — from LAST stock count only
     _bi_source_txn = {}  # {store_num: txn_id} — tracks which txn provides BI per store
     _ei_source_txn = {}  # {store_num: (txn_date, txn_id)} — tracks latest txn for EI per store
+    _prior_grace_bi = defaultdict(float)  # {store_num: $} from prior period's grace-day count
 
     # Process all period transactions
     _grace_logged = set()  # Track which grace-period stock counts we've already logged
@@ -665,6 +670,12 @@ def main():
             })
 
         elif txn_type == "Stock Count" and row_type == "Detail":
+            # A count dated on the period's first day is the PRIOR period's
+            # grace-day end count: its amount is this period's beginning
+            # inventory, and it must not be read as an in-period count.
+            if txn_date.date() == period_start.date():
+                _prior_grace_bi[store_num] += amount if amount else 0
+                continue
             wd["has_stock_count"] = True
             wd["stock_count_date"] = txn_date_str[:10]
             pd["has_stock_count"] = True
@@ -689,6 +700,10 @@ def main():
                 _ei_source_txn[store_num] = (txn_date_key, txn_id)
             if _ei_source_txn[store_num][1] == txn_id:
                 end_inventory[store_num] += amount if amount else 0
+
+    for sn, val in _prior_grace_bi.items():
+        if begin_inventory.get(sn, 0) <= 0:
+            begin_inventory[sn] = val
 
     # Print beginning inventory summary
     if begin_inventory:

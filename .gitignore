@@ -36,3 +36,6 @@ extracted_data.json
 dashboard_data.json
 COMPLETE_DATA_EXTRACTION.txt
 FINANCIAL_DATA_SUMMARY.txt
+
+# Claude handoff pack (local only)
+claude-handoff/
